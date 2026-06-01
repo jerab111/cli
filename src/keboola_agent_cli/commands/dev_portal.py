@@ -50,6 +50,22 @@ def _split_app(app: str) -> tuple[str, str]:
     return vendor, app
 
 
+def _read_password_stdin() -> str:
+    """Read a password from stdin.
+
+    TTY -> getpass (hidden, line-based, Enter to confirm).
+    Pipe/redirected -> read to EOF, strip whitespace.
+    Using `sys.stdin.read()` unconditionally would hang interactively
+    until the user sent EOF (Ctrl-D); getpass on TTY fixes that.
+    """
+    import getpass as _getpass
+    import sys as _sys
+
+    if _sys.stdin.isatty():
+        return _getpass.getpass("Password: ").strip()
+    return _sys.stdin.read().strip()
+
+
 # ----- Identity subcommands -----
 
 
@@ -64,7 +80,7 @@ def identity_add(
     password_stdin: bool = typer.Option(
         False,
         "--password-stdin",
-        help="Read password from stdin (paste from a secrets manager).",
+        help="Read password from stdin. On a TTY this is a hidden prompt (Enter to confirm); on a pipe it reads until EOF (e.g. `echo $PASS | … --password-stdin`).",
     ),
     role_hint: str = typer.Option("vendor", "--role-hint"),
     vendor: str | None = typer.Option(None, "--vendor"),
@@ -75,9 +91,7 @@ def identity_add(
 ) -> None:
     formatter = get_formatter(ctx)
     if password_stdin:
-        import sys as _sys
-
-        password = _sys.stdin.read().strip()
+        password = _read_password_stdin()
     if not password:
         raise typer.BadParameter("Pass --password or --password-stdin.")
     identity = DeveloperPortalIdentity(
@@ -150,9 +164,7 @@ def identity_edit(
     formatter = get_formatter(ctx)
     svc = get_dev_portal_service(ctx)
     if password_stdin:
-        import sys as _sys
-
-        password = _sys.stdin.read().strip()
+        password = _read_password_stdin()
     try:
         if new_alias:
             svc.rename_identity(alias, new_alias)

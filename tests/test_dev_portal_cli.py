@@ -12,6 +12,34 @@ from keboola_agent_cli.cli import app
 runner = CliRunner()
 
 
+class TestReadPasswordStdin:
+    """The --password-stdin flag must DTRT in both TTY and pipe modes.
+
+    Bug: an earlier version called sys.stdin.read() unconditionally, which
+    hangs interactively until EOF (Ctrl-D). Fix: getpass on TTY, read-to-EOF
+    on pipe.
+    """
+
+    def test_tty_uses_getpass(self, monkeypatch):
+        from keboola_agent_cli.commands.dev_portal import _read_password_stdin
+
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("getpass.getpass", lambda prompt="": "pw-typed\n")
+        assert _read_password_stdin() == "pw-typed"
+
+    def test_pipe_reads_until_eof(self, monkeypatch):
+        import io
+        import sys as _sys
+
+        from keboola_agent_cli.commands.dev_portal import _read_password_stdin
+
+        # Non-TTY stdin produced by a pipe / heredoc / process substitution.
+        fake_stdin = io.StringIO("pw-piped\n")
+        fake_stdin.isatty = lambda: False  # type: ignore[method-assign]
+        monkeypatch.setattr(_sys, "stdin", fake_stdin)
+        assert _read_password_stdin() == "pw-piped"
+
+
 class TestIdentityCommands:
     def test_identity_add_and_list_json(self, tmp_config_dir):
         with patch(
