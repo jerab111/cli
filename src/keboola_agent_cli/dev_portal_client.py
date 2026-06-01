@@ -60,6 +60,7 @@ class DeveloperPortalClient(BaseHttpClient):
         )
         self._identity = identity
         self._bearer: str | None = None
+        self._last_mfa_error: str = ""
 
     def _ensure_authenticated(self) -> None:
         """Log in if not already authenticated. Idempotent on the instance."""
@@ -99,6 +100,16 @@ class DeveloperPortalClient(BaseHttpClient):
         )
 
     def _login_with_mfa(self, username: str, session: str) -> str:
+        """Confirm an MFA-gated login.
+
+        Per the Keboola Developer Portal apiary spec, the same POST /auth/login
+        endpoint accepts {email, session, code, challenge?}. `challenge` defaults
+        to SOFTWARE_TOKEN_MFA (TOTP authenticator app) and can also be SMS_MFA
+        (code delivered by text). We try SOFTWARE_TOKEN_MFA first and fall back
+        to SMS_MFA on failure -- the server has no easy way to tell us which
+        flavour the account uses, and the cost of the second request is one
+        round-trip if the first kind is wrong.
+        """
         code = _tty_prompt("MFA code: ")
         if not code:
             raise KeboolaApiError(
@@ -110,28 +121,53 @@ class DeveloperPortalClient(BaseHttpClient):
                 ),
                 error_code=ErrorCode.DP_MFA_REQUIRED,
             )
+        code = code.strip()
+        for challenge in ("SOFTWARE_TOKEN_MFA", "SMS_MFA"):
+            token = self._try_mfa_confirm(username, session, code, challenge)
+            if token is not None:
+                return token
+        # Both attempts failed -- raise with the most-recent server message
+        # captured by _try_mfa_confirm via self._last_mfa_error.
+        raise KeboolaApiError(
+            message=(
+                "Developer Portal MFA login failed for both SOFTWARE_TOKEN_MFA "
+                f"and SMS_MFA challenge types. Server said: {self._last_mfa_error}"
+            ),
+            error_code=ErrorCode.DP_LOGIN_FAILED,
+        )
+
+    def _try_mfa_confirm(
+        self, username: str, session: str, code: str, challenge: str
+    ) -> str | None:
+        """Single MFA confirm attempt. Returns token on success, None on auth
+        failure, raises on transport errors. Records the server response body
+        for the last failure so the caller can surface it."""
+        body = {
+            "email": username,
+            "session": session,
+            "code": code,
+            "challenge": challenge,
+        }
         try:
-            resp = self._client.post(
-                "/auth/login",
-                json={"email": username, "session": session, "code": code.strip()},
-            )
+            resp = self._client.post("/auth/login", json=body)
         except httpx.HTTPError as exc:
             raise KeboolaApiError(
                 message=f"Developer Portal MFA login transport error: {exc}",
                 error_code=ErrorCode.CONNECTION_ERROR,
             ) from exc
-        if resp.status_code != 200:
-            raise KeboolaApiError(
-                message=f"Developer Portal MFA login failed (HTTP {resp.status_code})",
-                error_code=ErrorCode.DP_LOGIN_FAILED,
-            )
-        payload = resp.json()
-        if not isinstance(payload, dict) or not payload.get("token"):
-            raise KeboolaApiError(
-                message="Developer Portal MFA login response missing token",
-                error_code=ErrorCode.DP_LOGIN_FAILED,
-            )
-        return payload["token"]
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict) and payload.get("token"):
+                return payload["token"]
+            self._last_mfa_error = f"HTTP 200 but missing 'token' in response: {payload!r}"
+            return None
+        # Capture body for diagnostics; truncate so we don't dump megabytes.
+        try:
+            body_text = resp.text[:500]
+        except Exception:
+            body_text = "<unreadable>"
+        self._last_mfa_error = f"challenge={challenge} -> HTTP {resp.status_code}: {body_text}"
+        return None
 
     # ----- Reads -----
 
