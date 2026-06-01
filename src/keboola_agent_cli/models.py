@@ -55,8 +55,15 @@ class DeveloperPortalIdentity(BaseModel):
     role_hint: str = Field(
         default="vendor",
         description=(
-            "Free-text label shown in `dev-portal identity list` "
-            "(e.g. 'vendor', 'admin'). Not validated against the portal."
+            "Identity role: 'vendor' (default) or 'admin'. Load-bearing -- "
+            "write commands route to different apps-api endpoints based on "
+            "role: 'admin' uses PATCH /admin/apps/{app} (permissive schema, "
+            "can set complexity/categories/forwardToken/processTimeout/etc.); "
+            "'vendor' uses PATCH /vendors/{vendor}/apps/{app} (those fields "
+            "are forbidden()). kbagent does not verify the server-side role "
+            "of the credential -- if you set 'admin' but the account isn't "
+            "actually a portal admin, the write fails at the apps-api with "
+            "an unambiguous 403."
         ),
     )
     vendor: str | None = Field(
@@ -79,6 +86,19 @@ class DeveloperPortalIdentity(BaseModel):
         if not v.startswith("https://"):
             raise ValueError(f"Portal URL must use https:// scheme, got: {v!r}")
         return v
+
+    @field_validator("role_hint")
+    @classmethod
+    def validate_role_hint(cls, v: str) -> str:
+        """Role is load-bearing for endpoint routing; reject typos."""
+        normalized = v.strip().lower()
+        if normalized not in ("vendor", "admin"):
+            raise ValueError(
+                f"role_hint must be 'vendor' or 'admin', got: {v!r}. "
+                "Admin identities route writes to PATCH /admin/apps/{app}; "
+                "vendor identities route to PATCH /vendors/{vendor}/apps/{app}."
+            )
+        return normalized
 
 
 class PermissionPolicy(BaseModel):

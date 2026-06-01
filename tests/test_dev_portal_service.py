@@ -125,6 +125,44 @@ class TestReadsAndPrepareApply:
         assert result["name"] == "New"
         fake_client.patch_app.assert_called_with("keboola", "keboola.ex-a", {"name": "New"})
 
+    def test_prepare_patch_vendor_role_rejects_admin_only_fields(
+        self, service, fake_client, config_store
+    ):
+        """Vendor-role identity + admin-only field => fail-fast with switch-to-admin guidance."""
+        fake_client._ensure_authenticated.return_value = None
+        ident = DeveloperPortalIdentity(username="u", password="p", role_hint="vendor")
+        service.add_identity("vendor-alpha", ident)
+        with pytest.raises(KeboolaApiError) as exc:
+            service.prepare_patch(
+                "vendor-alpha",
+                "keboola",
+                "keboola.ex-a",
+                {"name": "New", "complexity": "easy", "categories": ["x"]},
+            )
+        assert exc.value.error_code == ErrorCode.VALIDATION_ERROR
+        # Names every offending field so user knows what to remove or switch over.
+        assert "complexity" in str(exc.value)
+        assert "categories" in str(exc.value)
+        # Tells the user how to fix it.
+        assert "admin" in str(exc.value).lower()
+        # No portal call happened (we failed before get_app).
+        fake_client.get_app.assert_not_called()
+
+    def test_prepare_patch_admin_role_allows_admin_only_fields(
+        self, service, fake_client, config_store
+    ):
+        """Admin-role identity bypasses the preflight; the client routes to /admin/apps."""
+        fake_client._ensure_authenticated.return_value = None
+        ident = DeveloperPortalIdentity(username="a", password="p", role_hint="admin")
+        service.add_identity("admin-bob", ident)
+        fake_client.get_app.return_value = {"id": "ex-a", "complexity": None}
+        pending = service.prepare_patch(
+            "admin-bob", "keboola", "keboola.ex-a", {"complexity": "easy"}
+        )
+        # Diff was computed (preflight didn't raise).
+        keys = {d.key for d in pending.diff}
+        assert keys == {"complexity"}
+
     def test_prepare_publish_missing_fields(self, service, fake_client):
         self._setup(service, fake_client)
         fake_client.get_app.return_value = {

@@ -206,8 +206,20 @@ class DeveloperPortalClient(BaseHttpClient):
         return resp.json()
 
     def patch_app(self, vendor: str, app_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """PATCH an app. Routes by identity role:
+        - admin -> PATCH /admin/apps/{app_id} (permissive schema, accepts the
+          9 fields forbidden() on the vendor schema: complexity, categories,
+          forwardToken, forwardTokenDetails, injectEnvironment, processTimeout,
+          requiredMemory, features, category).
+        - vendor -> PATCH /vendors/{vendor}/apps/{app_id} (default, restricted
+          schema). The `vendor` arg is still required for the path.
+        """
         self._ensure_authenticated()
-        resp = self._do_request("PATCH", f"/vendors/{vendor}/apps/{app_id}", json=payload)
+        if self._identity.role_hint == "admin":
+            path = f"/admin/apps/{app_id}"
+        else:
+            path = f"/vendors/{vendor}/apps/{app_id}"
+        resp = self._do_request("PATCH", path, json=payload)
         if resp.status_code not in (200, 204):
             self._raise_dp_error(resp, action="patch app", vendor=vendor, app_id=app_id)
         return resp.json() if resp.content else {}

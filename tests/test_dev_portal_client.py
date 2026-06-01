@@ -235,7 +235,7 @@ class TestPortalWrites:
             )
             assert resp["id"] == "ex-foo"
 
-    def test_patch_app(self, httpx_mock):
+    def test_patch_app_vendor_role_hits_vendor_endpoint(self, httpx_mock):
         httpx_mock.add_response(
             method="POST",
             url="https://apps-api.keboola.com/auth/login",
@@ -249,6 +249,25 @@ class TestPortalWrites:
         with DeveloperPortalClient(_identity()) as client:
             resp = client.patch_app("keboola", "keboola.ex-foo", {"name": "Foo 2"})
             assert resp["name"] == "Foo 2"
+
+    def test_patch_app_admin_role_hits_admin_endpoint(self, httpx_mock):
+        """An admin-role identity must route PATCH to /admin/apps/{app} so the
+        permissive schema accepts admin-only fields like complexity."""
+        httpx_mock.add_response(
+            method="POST",
+            url="https://apps-api.keboola.com/auth/login",
+            json={"token": "Bearer admin-bearer"},
+        )
+        # Note: NO /vendors/.../apps/... entry. If the client wrongly routes
+        # to the vendor endpoint, httpx_mock raises an unmocked-request error.
+        httpx_mock.add_response(
+            method="PATCH",
+            url="https://apps-api.keboola.com/admin/apps/keboola.ex-foo",
+            json={"id": "ex-foo", "complexity": "easy"},
+        )
+        with DeveloperPortalClient(_identity(role_hint="admin")) as client:
+            resp = client.patch_app("keboola", "keboola.ex-foo", {"complexity": "easy"})
+            assert resp["complexity"] == "easy"
 
     def test_publish_app(self, httpx_mock):
         httpx_mock.add_response(

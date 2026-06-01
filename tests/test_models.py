@@ -484,6 +484,24 @@ class TestDeveloperPortalIdentity:
         )
         assert ident.portal_url == "https://apps-api.staging.keboola.dev"
 
+    def test_role_hint_accepts_admin(self) -> None:
+        from keboola_agent_cli.models import DeveloperPortalIdentity
+
+        ident = DeveloperPortalIdentity(username="u", password="p", role_hint="admin")
+        assert ident.role_hint == "admin"
+
+    def test_role_hint_normalises_case(self) -> None:
+        from keboola_agent_cli.models import DeveloperPortalIdentity
+
+        ident = DeveloperPortalIdentity(username="u", password="p", role_hint="ADMIN")
+        assert ident.role_hint == "admin"
+
+    def test_role_hint_rejects_typo(self) -> None:
+        from keboola_agent_cli.models import DeveloperPortalIdentity
+
+        with pytest.raises(ValueError, match="role_hint must be"):
+            DeveloperPortalIdentity(username="u", password="p", role_hint="vendr")
+
 
 class TestAppConfigDevPortalFields:
     """Tests for AppConfig dev_portal_identities and default_dev_portal_identity fields."""

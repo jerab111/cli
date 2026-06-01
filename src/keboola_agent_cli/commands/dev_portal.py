@@ -82,7 +82,11 @@ def identity_add(
         "--password-stdin",
         help="Read password from stdin. On a TTY this is a hidden prompt (Enter to confirm); on a pipe it reads until EOF (e.g. `echo $PASS | … --password-stdin`).",
     ),
-    role_hint: str = typer.Option("vendor", "--role-hint"),
+    role_hint: str = typer.Option(
+        "vendor",
+        "--role-hint",
+        help="Identity role: 'vendor' (default) or 'admin'. Routes write commands to different apps-api endpoints -- admin uses PATCH /admin/apps/{app} which accepts complexity/categories/forwardToken/processTimeout/etc. that the vendor endpoint forbids.",
+    ),
     vendor: str | None = typer.Option(None, "--vendor"),
     portal_url: str = typer.Option(
         "https://apps-api.keboola.com",
