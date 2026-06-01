@@ -42,8 +42,8 @@ class TestLoginTokenPath:
 
 
 class TestLoginMfaPath:
-    def test_mfa_software_token_succeeds_first(self, httpx_mock, monkeypatch):
-        """Most accounts use TOTP authenticator apps; first attempt should win."""
+    def test_mfa_software_token_succeeds(self, httpx_mock, monkeypatch):
+        """TOTP authenticator app path: explicit SOFTWARE_TOKEN_MFA challenge."""
         httpx_mock.add_response(
             method="POST",
             url="https://apps-api.keboola.com/auth/login",
@@ -72,83 +72,28 @@ class TestLoginMfaPath:
             client._ensure_authenticated()
             assert client._bearer == "Bearer xyz"
 
-    def test_mfa_sms_fallback(self, httpx_mock, monkeypatch):
-        """SMS_MFA accounts: server rejects SOFTWARE_TOKEN_MFA, we retry with SMS_MFA."""
-        # First login -> session
+    def test_mfa_failure_surfaces_server_body_single_attempt(self, httpx_mock, monkeypatch):
+        """Single MFA attempt only -- session is consumed by /auth/login, so
+        retrying with a different challenge would always 404 with 'Invalid code
+        or auth state'. The error surfaces the actual server body (e.g. stale
+        TOTP code) so the user isn't flying blind."""
         httpx_mock.add_response(
             method="POST",
             url="https://apps-api.keboola.com/auth/login",
             json={"session": "sess-1"},
             status_code=200,
             match_json={"email": "u@k.com", "password": "p"},
-        )
-        # SOFTWARE_TOKEN_MFA rejected (404 per the user's real error)
-        httpx_mock.add_response(
-            method="POST",
-            url="https://apps-api.keboola.com/auth/login",
-            json={"error": "not found"},
-            status_code=404,
-            match_json={
-                "email": "u@k.com",
-                "session": "sess-1",
-                "code": "123456",
-                "challenge": "SOFTWARE_TOKEN_MFA",
-            },
-        )
-        # SMS_MFA accepted
-        httpx_mock.add_response(
-            method="POST",
-            url="https://apps-api.keboola.com/auth/login",
-            json={"token": "Bearer sms-ok"},
-            status_code=200,
-            match_json={
-                "email": "u@k.com",
-                "session": "sess-1",
-                "code": "123456",
-                "challenge": "SMS_MFA",
-            },
-        )
-        monkeypatch.setattr(
-            "keboola_agent_cli.dev_portal_client._tty_prompt",
-            lambda label, secret=False: "123456",
-        )
-        ident = DeveloperPortalIdentity(username="u@k.com", password="p")
-        with DeveloperPortalClient(ident) as client:
-            client._ensure_authenticated()
-            assert client._bearer == "Bearer sms-ok"
-
-    def test_mfa_both_challenges_fail_surfaces_body(self, httpx_mock, monkeypatch):
-        """When both challenge types fail, the error includes the server response so
-        the user isn't flying blind."""
-        httpx_mock.add_response(
-            method="POST",
-            url="https://apps-api.keboola.com/auth/login",
-            json={"session": "sess-1"},
-            status_code=200,
-            match_json={"email": "u@k.com", "password": "p"},
-        )
-        httpx_mock.add_response(
-            method="POST",
-            url="https://apps-api.keboola.com/auth/login",
-            status_code=404,
-            text="route not found",
-            match_json={
-                "email": "u@k.com",
-                "session": "sess-1",
-                "code": "999999",
-                "challenge": "SOFTWARE_TOKEN_MFA",
-            },
         )
         httpx_mock.add_response(
             method="POST",
             url="https://apps-api.keboola.com/auth/login",
             status_code=400,
-            text="bad code",
+            text='{"errorMessage":"Invalid code","errorCode":400}',
             match_json={
                 "email": "u@k.com",
                 "session": "sess-1",
                 "code": "999999",
-                "challenge": "SMS_MFA",
+                "challenge": "SOFTWARE_TOKEN_MFA",
             },
         )
         monkeypatch.setattr(
@@ -160,9 +105,10 @@ class TestLoginMfaPath:
             with pytest.raises(KeboolaApiError) as exc:
                 client._ensure_authenticated()
             assert exc.value.error_code == ErrorCode.DP_LOGIN_FAILED
-            # Last server message should bubble up (SMS_MFA was last)
-            assert "SMS_MFA" in str(exc.value)
-            assert "bad code" in str(exc.value)
+            # Actual server body bubbles up (not a generic message)
+            assert "Invalid code" in str(exc.value)
+            # Helpful hint about stale TOTP
+            assert "TOTP" in str(exc.value) or "stale" in str(exc.value)
 
     def test_mfa_no_tty_raises_mfa_required(self, httpx_mock, monkeypatch):
         httpx_mock.add_response(

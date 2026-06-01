@@ -60,7 +60,6 @@ class DeveloperPortalClient(BaseHttpClient):
         )
         self._identity = identity
         self._bearer: str | None = None
-        self._last_mfa_error: str = ""
 
     def _ensure_authenticated(self) -> None:
         """Log in if not already authenticated. Idempotent on the instance."""
@@ -104,11 +103,15 @@ class DeveloperPortalClient(BaseHttpClient):
 
         Per the Keboola Developer Portal apiary spec, the same POST /auth/login
         endpoint accepts {email, session, code, challenge?}. `challenge` defaults
-        to SOFTWARE_TOKEN_MFA (TOTP authenticator app) and can also be SMS_MFA
-        (code delivered by text). We try SOFTWARE_TOKEN_MFA first and fall back
-        to SMS_MFA on failure -- the server has no easy way to tell us which
-        flavour the account uses, and the cost of the second request is one
-        round-trip if the first kind is wrong.
+        to SOFTWARE_TOKEN_MFA (TOTP authenticator app). A previous version of
+        this method also tried SMS_MFA on failure, but each /auth/login call
+        consumes the session: the second attempt always 404'd with "Invalid
+        code or auth state" because the session was already dead, and the user
+        only saw the meaningless SMS error rather than the real SOFTWARE_TOKEN
+        failure (most often a stale TOTP code from waiting too long to enter
+        it). Single attempt only; for SMS-MFA accounts add a per-identity
+        challenge preference (not yet implemented -- file an issue if you
+        need it).
         """
         code = _tty_prompt("MFA code: ")
         if not code:
@@ -121,32 +124,11 @@ class DeveloperPortalClient(BaseHttpClient):
                 ),
                 error_code=ErrorCode.DP_MFA_REQUIRED,
             )
-        code = code.strip()
-        for challenge in ("SOFTWARE_TOKEN_MFA", "SMS_MFA"):
-            token = self._try_mfa_confirm(username, session, code, challenge)
-            if token is not None:
-                return token
-        # Both attempts failed -- raise with the most-recent server message
-        # captured by _try_mfa_confirm via self._last_mfa_error.
-        raise KeboolaApiError(
-            message=(
-                "Developer Portal MFA login failed for both SOFTWARE_TOKEN_MFA "
-                f"and SMS_MFA challenge types. Server said: {self._last_mfa_error}"
-            ),
-            error_code=ErrorCode.DP_LOGIN_FAILED,
-        )
-
-    def _try_mfa_confirm(
-        self, username: str, session: str, code: str, challenge: str
-    ) -> str | None:
-        """Single MFA confirm attempt. Returns token on success, None on auth
-        failure, raises on transport errors. Records the server response body
-        for the last failure so the caller can surface it."""
         body = {
             "email": username,
             "session": session,
-            "code": code,
-            "challenge": challenge,
+            "code": code.strip(),
+            "challenge": "SOFTWARE_TOKEN_MFA",
         }
         try:
             resp = self._client.post("/auth/login", json=body)
@@ -159,15 +141,27 @@ class DeveloperPortalClient(BaseHttpClient):
             payload = resp.json()
             if isinstance(payload, dict) and payload.get("token"):
                 return payload["token"]
-            self._last_mfa_error = f"HTTP 200 but missing 'token' in response: {payload!r}"
-            return None
-        # Capture body for diagnostics; truncate so we don't dump megabytes.
+            raise KeboolaApiError(
+                message=(
+                    "Developer Portal MFA login returned HTTP 200 but no "
+                    f"'token' field in response: {payload!r}"
+                ),
+                error_code=ErrorCode.DP_LOGIN_FAILED,
+            )
         try:
             body_text = resp.text[:500]
         except Exception:
             body_text = "<unreadable>"
-        self._last_mfa_error = f"challenge={challenge} -> HTTP {resp.status_code}: {body_text}"
-        return None
+        raise KeboolaApiError(
+            message=(
+                f"Developer Portal MFA login failed (HTTP {resp.status_code}): "
+                f"{body_text}. If your TOTP code rotates every 30s, this is "
+                "often a stale code -- retry promptly. If the server says "
+                "'Invalid code or auth state' on a fresh session, the code "
+                "itself was wrong."
+            ),
+            error_code=ErrorCode.DP_LOGIN_FAILED,
+        )
 
     # ----- Reads -----
 
