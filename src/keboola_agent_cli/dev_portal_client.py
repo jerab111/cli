@@ -61,6 +61,26 @@ class DeveloperPortalClient(BaseHttpClient):
         self._identity = identity
         self._bearer: str | None = None
 
+    @property
+    def bearer(self) -> str | None:
+        """The current bearer token, or None if not yet authenticated.
+
+        Callers (the service layer) may read this to cache the bearer across
+        multiple short-lived client instances, avoiding a fresh MFA prompt
+        per portal call within one kbagent invocation.
+        """
+        return self._bearer
+
+    def prime_bearer(self, bearer: str) -> None:
+        """Inject an already-obtained bearer to skip login on this instance.
+
+        Used by the service to reuse a bearer obtained on an earlier client
+        in the same kbagent invocation, so PATCH doesn't trigger a second
+        MFA prompt after the diff fetch already triggered one.
+        """
+        self._bearer = bearer
+        self._client.headers["Authorization"] = bearer
+
     def _ensure_authenticated(self) -> None:
         """Log in if not already authenticated. Idempotent on the instance."""
         if self._bearer is not None:

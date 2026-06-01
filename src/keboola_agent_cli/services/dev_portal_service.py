@@ -111,6 +111,33 @@ class DeveloperPortalService:
     ) -> None:
         self._store = config_store
         self._client_factory = client_factory
+        # Bearer cache keyed by identity alias. Lives only for the lifetime of
+        # this service instance (i.e. one kbagent CLI invocation). Avoids a
+        # fresh MFA prompt per portal call when a write command's `prepare_*`
+        # already logged in for the diff fetch -- the `apply` step picks up
+        # the same bearer instead of re-authenticating.
+        self._bearer_cache: dict[str, str] = {}
+
+    def _open_client(self, alias: str) -> DeveloperPortalClient:
+        """Build a client primed with the cached bearer (if any) for this alias.
+
+        Returns an UNENTERED client; caller is expected to use it as a context
+        manager (`with svc._open_client(alias) as client:`) so its httpx
+        socket gets closed on exit. After the client has authenticated for
+        the first time, `_store_bearer` should be called to populate the cache
+        for subsequent calls in the same kbagent invocation.
+        """
+        ident = self._resolve_identity(alias)
+        client = self._client_factory(ident)
+        cached = self._bearer_cache.get(alias)
+        if cached:
+            client.prime_bearer(cached)
+        return client
+
+    def _store_bearer(self, alias: str, client: DeveloperPortalClient) -> None:
+        """Cache the client's bearer (after a successful login) for reuse."""
+        if client.bearer:
+            self._bearer_cache[alias] = client.bearer
 
     # ----- Identity management -----
 
@@ -144,8 +171,9 @@ class DeveloperPortalService:
 
     def verify_identity(self, alias: str) -> dict[str, str]:
         ident = self._resolve_identity(alias)
-        with self._client_factory(ident) as client:
+        with self._open_client(alias) as client:
             client._ensure_authenticated()
+            self._store_bearer(alias, client)
         return {"alias": alias, "username": ident.username}
 
     # ----- Internal -----
@@ -162,14 +190,16 @@ class DeveloperPortalService:
     # ----- Reads -----
 
     def list_apps(self, alias: str, vendor: str) -> list[dict[str, Any]]:
-        ident = self._resolve_identity(alias)
-        with self._client_factory(ident) as client:
-            return client.list_apps(vendor)
+        with self._open_client(alias) as client:
+            result = client.list_apps(vendor)
+            self._store_bearer(alias, client)
+            return result
 
     def get_app(self, alias: str, vendor: str, app_id: str) -> dict[str, Any]:
-        ident = self._resolve_identity(alias)
-        with self._client_factory(ident) as client:
-            return client.get_app(vendor, app_id)
+        with self._open_client(alias) as client:
+            result = client.get_app(vendor, app_id)
+            self._store_bearer(alias, client)
+            return result
 
     # ----- Prepare (no portal write yet) -----
 
@@ -221,8 +251,9 @@ class DeveloperPortalService:
                 ),
                 error_code=ErrorCode.VALIDATION_ERROR,
             )
-        with self._client_factory(ident) as client:
+        with self._open_client(alias) as client:
             current = client.get_app(vendor, app_id)
+            self._store_bearer(alias, client)
         diff = [
             FieldDiff(key=k, current=current.get(k), new=v)
             for k, v in payload.items()
@@ -272,9 +303,10 @@ class DeveloperPortalService:
         )
 
     def prepare_publish(self, alias: str, vendor: str, app_id: str) -> PendingPublish:
-        ident = self._resolve_identity(alias)
-        with self._client_factory(ident) as client:
+        self._resolve_identity(alias)
+        with self._open_client(alias) as client:
             current = client.get_app(vendor, app_id)
+            self._store_bearer(alias, client)
         missing = [f for f in _REQUIRED_PUBLISH_FIELDS if not current.get(f)]
         if missing:
             raise KeboolaApiError(
@@ -293,19 +325,22 @@ class DeveloperPortalService:
     # ----- Apply (calls the portal write) -----
 
     def apply(self, pending: PendingWrite) -> dict[str, Any]:
-        ident = self._resolve_identity(pending.alias)
-        with self._client_factory(ident) as client:
-            if isinstance(pending, PendingCreate):
-                return client.create_app(pending.vendor, pending.payload)
-            if isinstance(pending, PendingPatch):
-                return client.patch_app(pending.vendor, pending.app_id, pending.payload)
-            if isinstance(pending, PendingIconUpload):
-                client.upload_icon(pending.vendor, pending.app_id, pending.png_bytes)
-                return {"status": "uploaded", "app": pending.app_id}
-            if isinstance(pending, PendingPublish):
-                return client.publish_app(pending.vendor, pending.app_id)
-            if isinstance(pending, PendingDeprecate):
-                return client.deprecate_app(pending.vendor, pending.app_id)
+        self._resolve_identity(pending.alias)
+        with self._open_client(pending.alias) as client:
+            try:
+                if isinstance(pending, PendingCreate):
+                    return client.create_app(pending.vendor, pending.payload)
+                if isinstance(pending, PendingPatch):
+                    return client.patch_app(pending.vendor, pending.app_id, pending.payload)
+                if isinstance(pending, PendingIconUpload):
+                    client.upload_icon(pending.vendor, pending.app_id, pending.png_bytes)
+                    return {"status": "uploaded", "app": pending.app_id}
+                if isinstance(pending, PendingPublish):
+                    return client.publish_app(pending.vendor, pending.app_id)
+                if isinstance(pending, PendingDeprecate):
+                    return client.deprecate_app(pending.vendor, pending.app_id)
+            finally:
+                self._store_bearer(pending.alias, client)
         raise KeboolaApiError(
             message=f"Unknown pending write type: {type(pending).__name__}",
             error_code=ErrorCode.INTERNAL_ERROR,

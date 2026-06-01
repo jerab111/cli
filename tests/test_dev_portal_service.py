@@ -125,6 +125,51 @@ class TestReadsAndPrepareApply:
         assert result["name"] == "New"
         fake_client.patch_app.assert_called_with("keboola", "keboola.ex-a", {"name": "New"})
 
+    def test_bearer_cached_across_prepare_and_apply(self, service, fake_client, config_store):
+        """prepare_patch + apply must NOT re-trigger login (and therefore MFA).
+
+        Regression guard: a previous version opened a fresh client for each
+        operation, so MFA-protected identities prompted the user for the code
+        twice -- once for the diff fetch, once for the actual PATCH. The
+        bearer cache on the service primes the apply-stage client so login
+        runs only once per kbagent invocation per identity.
+        """
+        # Identity with a fresh fake client; bearer initially None.
+        from unittest.mock import MagicMock
+
+        from keboola_agent_cli.models import DeveloperPortalIdentity
+
+        ident = DeveloperPortalIdentity(username="u", password="p")
+        # Make a NEW service so bearer cache starts empty.
+        client1 = MagicMock()
+        client1.__enter__ = MagicMock(return_value=client1)
+        client1.__exit__ = MagicMock(return_value=None)
+        client1.bearer = "Bearer-after-login"
+        client1.get_app.return_value = {"id": "ex-a", "name": "Old"}
+
+        client2 = MagicMock()
+        client2.__enter__ = MagicMock(return_value=client2)
+        client2.__exit__ = MagicMock(return_value=None)
+        # client2 starts un-primed; we expect prime_bearer to be called on it.
+        client2.bearer = "Bearer-after-login"
+        client2.patch_app.return_value = {"id": "ex-a", "name": "New"}
+
+        clients = iter([client1, client2])
+        from keboola_agent_cli.services.dev_portal_service import DeveloperPortalService
+
+        svc = DeveloperPortalService(
+            config_store=config_store, client_factory=lambda _i: next(clients)
+        )
+        # Manually persist identity (skip verify-on-add).
+        config_store.add_dev_portal_identity("alpha", ident)
+
+        pending = svc.prepare_patch("alpha", "keboola", "keboola.ex-a", {"name": "New"})
+        svc.apply(pending)
+
+        # The second client must have been primed with the bearer obtained
+        # by the first -- proving no re-login (and so no second MFA prompt).
+        client2.prime_bearer.assert_called_once_with("Bearer-after-login")
+
     def test_prepare_patch_vendor_role_rejects_admin_only_fields(
         self, service, fake_client, config_store
     ):
