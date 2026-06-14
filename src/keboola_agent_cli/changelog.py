@@ -24,6 +24,16 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "0.63.4": [
+        "Security: `kbagent serve` now refuses to start with an unsafe CORS configuration. The app "
+        "sets `allow_credentials=True`, which combined with a wildcard `--cors-origin '*'` (or a "
+        "malformed origin) makes Starlette reflect the request `Origin` back with "
+        "`Access-Control-Allow-Credentials: true` -- letting any website read authenticated "
+        "cross-origin responses. `create_app` now validates the origins and rejects `*` and any "
+        "non-`scheme://host[:port]` value, surfaced as a clean `--cors-origin` usage error rather "
+        "than silently shipping the unsafe combination. The default (no `--cors-origin`) localhost "
+        "dev set is unaffected. Private advisory GHSA-5mh2-6xgr-rf89.",
+    ],
     "0.63.3": [
         "Fix: `kbagent context` no longer renders API path templates as "
         "`/apps/<built-in function id>/logs/tail`. `AGENT_CONTEXT` is an f-string (it "

@@ -20,6 +20,7 @@ from pathlib import Path
 import typer
 
 from ..constants import ENV_CONVERSATION_ID
+from ..errors import ConfigError
 
 logger = logging.getLogger(__name__)
 
@@ -211,13 +212,18 @@ def serve_command(
             raise typer.Exit(code=1) from None
         resolved_ui_dist = str(candidate)
 
-    app = create_app(
-        config_dir=config_dir,
-        auth_token=auth_token,
-        cors_origins=cors,
-        serve_url=serve_url,
-        ui_dist=resolved_ui_dist,
-    )
+    try:
+        app = create_app(
+            config_dir=config_dir,
+            auth_token=auth_token,
+            cors_origins=cors,
+            serve_url=serve_url,
+            ui_dist=resolved_ui_dist,
+        )
+    except ConfigError as exc:
+        # e.g. an unsafe --cors-origin (wildcard with credentials, GHSA-5mh2).
+        # Render as a clean CLI usage error instead of a traceback.
+        raise typer.BadParameter(str(exc), param_hint="--cors-origin") from None
 
     if resolved_ui_dist:
         # UI mode: the user opens the browser directly; there is no BFF to
