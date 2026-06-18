@@ -24,6 +24,15 @@ from .constants import CHANGELOG_HEADLINE_MAX_CHARS
 
 # Ordered newest-first.  Each value is a list of brief one-line descriptions.
 CHANGELOG: dict[str, list[str]] = {
+    "0.63.5": [
+        "Security: `serve --ui` decides which paths need auth by asking the router's match "
+        "protocol whether a GET resolves to a real endpoint, instead of scanning `app.routes` "
+        "as a flat list -- and it now fails closed (any error -> path treated as protected). "
+        "fastapi 0.137 nests included routers into a lazy tree, so the old flat scan missed "
+        "nested endpoints and served `/doctor`, `/version`, `/changelog`, `/agents` "
+        "unauthenticated (GHSA-ffpq-prmh-3gx2). With the predicate fixed, the temporary "
+        "`fastapi<0.137` cap from 0.63.4 is lifted -- fastapi is back on the latest release.",
+    ],
     "0.63.4": [
         "Fix: the interactive REPL `help` command and tab-completion again list every "
         "command instead of only `help`/`exit`. `_build_command_tree` guarded its walk "
